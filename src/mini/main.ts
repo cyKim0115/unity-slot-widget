@@ -19,7 +19,9 @@
  *   frame (WebView2 stutters): it takes its new height at once before the card grows (the room
  *   outside the card is transparent) and after it has shrunk; the card's height is what animates
  *   (SIZE_MS, none with reduced motion).
- * - A press brings the main window back with that slot selected; dragging moves the widget.
+ * - The button at the top right brings the main window back on one press. On the card itself one
+ *   press opens nothing: a double press does, with that row's slot selected (none from the title
+ *   line). Dragging moves the widget; a press on the button never starts a drag or half a double press.
  *
  * Browser preview: http://localhost:1431/mini.html?sample=dashboard (backend.ts stands in for Rust;
  * the page draws itself 288 px wide). `?only=<slot>,<slot>` lists only those slots, and
@@ -52,6 +54,7 @@ interface Placement {
 const card = document.getElementById("mini-card") as HTMLDivElement;
 const list = document.getElementById("mini-list") as HTMLUListElement;
 const title = document.getElementById("mini-title") as HTMLSpanElement;
+const expand = document.getElementById("mini-expand") as HTMLButtonElement;
 const theme = initTheme();
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -86,6 +89,8 @@ function applySettings() {
   setLang(resolveLang(s.language));
   theme.apply(s.theme, s.themeDurationMs);
   title.textContent = t("mini.title");
+  expand.title = t("mini.expand");
+  expand.setAttribute("aria-label", t("mini.expand"));
   list.setAttribute("aria-label", t("mini.label"));
   document.title = t("mini.label");
   document.body.title = t("mini.hint");
@@ -399,10 +404,26 @@ function tick() {
 
 // ---------------------------------------------------------------- press and drag
 
-/** A press without moving opens the main window; moving a few pixels drags the widget instead. */
+/**
+ * The button opens the main window on one press. On the card a double press without moving opens
+ * it (that row's slot selected); one press opens nothing. Moving a few pixels drags the widget instead.
+ */
 function bindPointer() {
   let press: { x: number; y: number } | null = null;
+  /** The last press ended on the card without dragging: the next one may make it a double press. */
+  let firstHalf = false;
+  const onButton = (target: EventTarget | null) => target instanceof Element && target.closest("#mini-expand") !== null;
+  // A quick second press on it does not ask again (`detail` 0 is the keyboard)
+  expand.addEventListener("click", (e) => {
+    if (e.detail <= 1) void call("mini_open_main", { slot: null });
+  });
   document.addEventListener("mousedown", (e) => {
+    // The button only clicks: no drag, and it is no half of a double press on the card
+    if (onButton(e.target)) {
+      press = null;
+      firstHalf = false;
+      return;
+    }
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null;
   });
   document.addEventListener("mousemove", (e) => {
@@ -413,13 +434,23 @@ function bindPointer() {
     }
     if (Math.abs(e.screenX - press.x) + Math.abs(e.screenY - press.y) < 4) return;
     press = null;
+    firstHalf = false;
     if (inTauri) void getCurrentWindow().startDragging();
   });
   document.addEventListener("mouseup", (e) => {
     if (e.button !== 0 || !press) return;
     press = null;
     // The margin around the card (its shadow) only drags
-    if (!card.contains(e.target as Node)) return;
+    if (!card.contains(e.target as Node)) {
+      firstHalf = false;
+      return;
+    }
+    // `detail` counts presses within the system's double-click time and distance
+    if (e.detail < 2 || !firstHalf) {
+      firstHalf = true;
+      return;
+    }
+    firstHalf = false;
     const slot = (e.target as Element).closest<HTMLElement>("[data-slot]")?.dataset.slot ?? null;
     void call("mini_open_main", { slot });
   });

@@ -549,7 +549,8 @@
 
   "mini.title": "Unity Slot",
   "mini.label": "열린 에디터",
-  "mini.hint": "누르면 창 열기 · 끌어서 옮기기",
+  "mini.hint": "두 번 누르면 창 열기 · 끌어서 옮기기",
+  "mini.expand": "큰 창으로 키우기",
   "mini.empty": "열린 슬롯이 없어요",
   "mini.error": "슬롯 상태를 읽지 못했어요",
   "mini.stale": "마지막으로 읽은 상태예요. 지금은 응답이 없어요."

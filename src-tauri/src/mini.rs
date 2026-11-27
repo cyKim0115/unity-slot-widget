@@ -2,8 +2,8 @@
 //! (`closeAction: "widget"`). The main window hides and a small window without a frame or a
 //! taskbar button lists only the slots whose editor is open (src/mini/), or says the slots are empty
 //! when none is. It shows itself once its page has read the slots, without taking the focus from
-//! the window the person is working in. A press on it brings the main window back and ends the mode; so do the
-//! tray icon and a second start of the app.
+//! the window the person is working in. Its button at the top right, or a double press on the card, brings the
+//! main window back and ends the mode; so do the tray icon and a second start of the app.
 //!
 //! The page refreshes and draws, then reports the height it needs (`mini_layout`); this side sizes,
 //! places and shows or hides the window. A window in the lower half of its monitor keeps its bottom
@@ -359,7 +359,7 @@ pub fn mini_active() -> bool {
     is_active()
 }
 
-/// A press on the widget: the main window comes back (ending the mode), with `slot` selected.
+/// The widget's button or a double press on it: the main window comes back (ending the mode), with `slot` selected.
 #[tauri::command]
 pub fn mini_open_main(app: AppHandle, slot: Option<String>) {
     crate::tray::show_widget(&app);

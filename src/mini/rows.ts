@@ -45,7 +45,7 @@ function subParts(slot: Slot, now: Date): string[] {
   return parts;
 }
 
-/** One row. `data-slot` is what a press opens in the main window. */
+/** One row. `data-slot` is what a double press opens in the main window. */
 export function miniRow(slot: Slot, now: Date, settings: Pick<WidgetSettings, "slotMemoryWarnGb">): string {
   const state = slot.editor?.state ?? "closed";
   const gb = slot.editor?.memory?.totalPrivGB;
