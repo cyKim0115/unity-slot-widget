@@ -112,6 +112,7 @@ body.stale #mini-list {
   white-space: nowrap;
   overflow: hidden;
 }
+.mrow-empty .mrow-sub,
 .mrow-error .mrow-sub {
   white-space: normal;
 }

@@ -2,9 +2,9 @@
  * The small widget's page (mini.html; the window is src-tauri/src/mini.rs). It stands in for the
  * main window while the close box is set to 「작은 위젯으로」: only the slots whose editor is open,
  * one row each, under a title line. A row unfolds when its editor opens and folds away when it
- * closes, so the card grows and shrinks smoothly; with no editor open the card fades out and the
- * window hides (the title line with it), and when one opens it shows again (without taking the
- * focus) and the card fades in.
+ * closes, so the card grows and shrinks smoothly; with no editor open one row says the slots are
+ * empty and the widget stays on screen. Only before the first read does the window stay hidden; it
+ * then shows (without taking the focus) and the card fades in.
  *
  * - Draws at once when the mode starts: the window is made ahead (mini.rs `prepare`) and the last
  *   slot document the app read is drawn first (`mini_cached`), then read again behind it; a
@@ -33,7 +33,7 @@ import { elapsedSince, nowFor } from "../model";
 import { getSettings, receiveSettings } from "../settings";
 import { initTheme } from "../shell/theme";
 import type { Dashboard, DashboardResult, WidgetSettings } from "../types";
-import { checkSchema, errorRow, miniRow, openSlots, rowKey, rowSignature, usableCache, type Cached } from "./rows";
+import { checkSchema, emptyRow, errorRow, miniRow, openSlots, rowKey, rowSignature, usableCache, type Cached } from "./rows";
 
 const STARTING_CAP_MS = 5 * 60_000;
 /** Every size change: rows unfolding and folding, a row drawn at another height, the card coming and going. */
@@ -221,9 +221,10 @@ function wanted(): Array<{ key: string; html: string }> {
   if (!doc) return failed ? [{ key: "error", html: errorRow() }] : [];
   const now = nowFor(doc, receivedAt);
   const settings = getSettings();
-  return openSlots(doc)
+  const open = openSlots(doc)
     .filter((s) => !previewOnly || previewOnly.has(s.name))
     .map((s) => ({ key: rowKey(s), html: miniRow(s, now, settings) }));
+  return open.length ? open : [{ key: "empty", html: emptyRow() }];
 }
 
 /**
@@ -315,7 +316,7 @@ async function step() {
   const target = card.offsetHeight - leavingHeights.reduce((sum, h) => sum + h, 0);
   const full = Math.ceil(target + 2 * margin);
 
-  // Nothing open: the card fades out, then the window hides
+  // Nothing read yet (no document, no error): the card fades out, then the window hides
   if (!rows.size) {
     const run = shown && motion() ? cardMotion(false) : null;
     if (run) await settle([run]);

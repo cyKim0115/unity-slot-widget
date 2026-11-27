@@ -70,6 +70,13 @@ export function miniRow(slot: Slot, now: Date, settings: Pick<WidgetSettings, "s
   </li>`;
 }
 
+/** The only row while no editor is open: the widget stays on screen and says so. */
+export function emptyRow(): string {
+  return `<li class="mrow mrow-empty" data-key="empty" data-sort="">
+    <div class="mrow-in"><span class="mrow-text"><span class="mrow-sub">${esc(t("mini.empty"))}</span></span></div>
+  </li>`;
+}
+
 /** The only row while the slots cannot be read and nothing was read before. */
 export function errorRow(): string {
   return `<li class="mrow mrow-error tint-warn" data-key="error" data-sort="">

@@ -1,8 +1,8 @@
 //! The small widget: what the close box leaves on screen when it is set to 「작은 위젯으로」
 //! (`closeAction: "widget"`). The main window hides and a small window without a frame or a
-//! taskbar button lists only the slots whose editor is open (src/mini/). It shows itself when an
-//! editor opens and hides when the last one closes, without taking the focus from the window the
-//! person is working in. A press on it brings the main window back and ends the mode; so do the
+//! taskbar button lists only the slots whose editor is open (src/mini/), or says the slots are empty
+//! when none is. It shows itself once its page has read the slots, without taking the focus from
+//! the window the person is working in. A press on it brings the main window back and ends the mode; so do the
 //! tray icon and a second start of the app.
 //!
 //! The page refreshes and draws, then reports the height it needs (`mini_layout`); this side sizes,
@@ -95,7 +95,7 @@ pub fn mini_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// The main window goes out of sight and the widget takes over. The widget shows once its page has
-/// drawn an open editor.
+/// read the slots (an empty list too).
 pub fn enter(app: &AppHandle) {
     if let Some(main) = appwindow::main_window(app) {
         let _ = main.hide();
