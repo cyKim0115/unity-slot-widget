@@ -28,7 +28,8 @@
  *   reported here is always the content's own, never the stretched card's.
  * - A right press opens a native menu (it may reach past this small window): on a slot row, bring
  *   its Unity window to the front, open its folder, open it in Explorer and its log, like the main
- *   window's slot menu; elsewhere, keep the widget on top (`miniOnTop`).
+ *   window's slot menu; elsewhere, keep the widget on top (`miniOnTop`). One menu at a time: a
+ *   right press while one is being made or is up does nothing (`menuBusy`).
  *
  * Browser preview: http://localhost:1431/mini.html?sample=dashboard (backend.ts stands in for Rust;
  * the page draws itself 288 px wide). `?only=<slot>,<slot>` lists only those slots, and
@@ -431,8 +432,15 @@ function tick() {
 
 // ---------------------------------------------------------------- right-click menu
 
-/** The last menu (a resource in Rust): closed when the next one opens, after its choice has run. */
-let lastMenu: Menu | null = null;
+/** The last menu and its items (resources in Rust): closed when the next one opens, after its choice has run. */
+let lastMenu: { menu: Menu; items: { close(): Promise<void> }[] } | null = null;
+/**
+ * A menu is being made or is on screen. Tauri's popup holds this page's resource table while the
+ * menu is up and waits for the main thread, which runs the menu; the menu calls of a second right
+ * press (new, close) lock that table on the main thread, so the whole app froze. One menu at a
+ * time, and no menu call is sent while one is up.
+ */
+let menuBusy = false;
 
 /** Never throws: the widget has no status line, a failed open leaves things as they were. */
 const quiet = (command: string, args: Record<string, unknown>) => () => void call(command, args).catch(() => undefined);
@@ -466,16 +474,24 @@ async function widgetItems() {
 
 async function showMenu(e: MouseEvent) {
   e.preventDefault();
-  if (!inTauri) return;
+  if (!inTauri || menuBusy) return;
+  menuBusy = true;
   const name = (e.target as Element | null)?.closest<HTMLElement>("[data-slot]")?.dataset.slot;
   const slot = name ? doc?.slots?.find((s) => s.name === name) : undefined;
   try {
-    const menu = await Menu.new({ items: slot ? await slotItems(slot) : await widgetItems() });
-    void lastMenu?.close().catch(() => undefined);
-    lastMenu = menu;
+    // Waited for: a close still on its way could reach Rust while the next menu is up
+    const old = lastMenu;
+    lastMenu = null;
+    if (old) await Promise.all([old.menu, ...old.items].map((r) => r.close().catch(() => undefined)));
+    const items = slot ? await slotItems(slot) : await widgetItems();
+    const menu = await Menu.new({ items });
+    lastMenu = { menu, items };
+    // Resolves once the menu is gone
     await menu.popup();
   } catch {
     // No menu this time
+  } finally {
+    menuBusy = false;
   }
 }
 
