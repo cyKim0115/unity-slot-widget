@@ -69,7 +69,7 @@ pub fn show_first(app: &AppHandle) {
     }
 }
 
-/// What the Rust side does with the settings: the window pin, the quick-signal interval and, with
+/// What the Rust side does with the settings: the window pins, the quick-signal interval and, with
 /// the close box set to the small widget, its window made ahead. At start, after a save from the
 /// page, and when widget.json was changed by someone else (signals.rs), so a pin set in the file by
 /// a person or an agent applies too.
@@ -77,6 +77,9 @@ pub fn apply_settings(app: &AppHandle, s: &settings::WidgetSettings) {
     crate::signals::set_interval(s.signal_secs);
     if let Some(window) = main_window(app) {
         let _ = window.set_always_on_top(s.window_on_top);
+    }
+    if let Some(window) = crate::mini::mini_window(app) {
+        let _ = window.set_always_on_top(s.mini_on_top);
     }
     crate::mini::prepare(app, s);
 }

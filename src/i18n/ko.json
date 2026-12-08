@@ -246,6 +246,8 @@
   "settings.closeQuit": "앱 종료",
   "settings.closeTray": "트레이로 숨기기",
   "settings.closeWidget": "작은 위젯으로",
+  "settings.miniOnTop": "작은 위젯 항상 위",
+  "settings.miniOnTop.hint": "작은 위젯을 다른 창 위에 띄워 둬요. 위젯의 빈 곳을 오른쪽 단추로 눌러도 바꿀 수 있어요.",
   "settings.windowOnTop": "창 항상 위",
   "settings.windowOnTop.hint": "제목 표시줄의 핀 단추와 같아요.",
   "settings.autostart": "Windows 시작 시 실행",

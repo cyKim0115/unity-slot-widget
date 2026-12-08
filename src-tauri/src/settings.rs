@@ -26,6 +26,8 @@ pub struct WidgetSettings {
     /// The close box: quit | tray (hide to the notification area) | widget (the small widget of the
     /// open editors, mini.rs).
     pub close_action: String,
+    /// The small widget stays on top of other windows (its right-click menu, the settings).
+    pub mini_on_top: bool,
     /// Started by Windows (`--from-autostart`): show the window minimized.
     pub start_minimized: bool,
     /// system | light | dark
@@ -58,10 +60,11 @@ pub struct WidgetSettings {
 }
 
 /// Every key of [`WidgetSettings`] in the order the file lists them (a test keeps it complete).
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "language",
     "windowOnTop",
     "closeAction",
+    "miniOnTop",
     "startMinimized",
     "theme",
     "themeDurationMs",
@@ -90,6 +93,7 @@ impl Default for WidgetSettings {
             language: "auto".into(),
             window_on_top: false,
             close_action: "quit".into(),
+            mini_on_top: true,
             start_minimized: true,
             theme: "system".into(),
             theme_duration_ms: 250,

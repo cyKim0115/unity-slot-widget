@@ -24,15 +24,29 @@
 //!
 //! Showing and hiding go through Win32 directly: tao's `show` activates the window, and a widget
 //! that pops up while the person types elsewhere must not take the keyboard.
+//!
+//! A person can resize the widget by its edges (the page starts the native resize loop from the
+//! margin, src/mini/main.ts). It is never narrower than WIDTH nor shorter than its content: the
+//! least size follows the content as rows come and go. A height dragged above the content is kept
+//! as a floor (`Sizes::floor`, saved in SIZE_FILE): the window grows past it when the content needs
+//! more and comes back down to it, never below. Dragged back down to the content's height, the
+//! floor is gone and the window follows the content again. The width the person chose stays (the
+//! window-state plugin keeps it). A subclass of the window (`subclass`) tells a person's sizing
+//! apart from the page's layouts: only the edges' resize loop (WM_SIZING) sets the floor.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use windows::Win32::Foundation::HWND;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    WINDOWPOS, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SIZE, WM_SIZING, WM_WINDOWPOSCHANGING,
 };
 
 use crate::{appwindow, core, settings};
@@ -66,6 +80,40 @@ const PREPARE_WAIT: Duration = Duration::from_secs(20);
 pub struct Cached {
     result: serde_json::Value,
     received_at: u64,
+}
+
+/// The widget's height as its page and a person set it (see the module comment).
+struct Sizes {
+    /// The height the page's content needs, logical px: also the least the window may be.
+    content: f64,
+    /// A height a person dragged the window to above the content, logical px. None: the window
+    /// follows the content (never dragged, or dragged back down to the content's height).
+    floor: Option<f64>,
+    /// Scale of the last layout.
+    scale: f64,
+    /// The least size given to the window (physical px), from the last layout; (0, 0) before one.
+    min: (i32, i32),
+    /// `floor` was read from SIZE_FILE.
+    loaded: bool,
+}
+
+static SIZES: Mutex<Sizes> = Mutex::new(Sizes { content: 0.0, floor: None, scale: 1.0, min: (0, 0), loaded: false });
+/// The window's size-move loop: none, moving (no WM_SIZING yet), or sizing by an edge.
+static SIZE_LOOP: AtomicU8 = AtomicU8::new(LOOP_NONE);
+const LOOP_NONE: u8 = 0;
+const LOOP_MOVE: u8 = 1;
+const LOOP_SIZE: u8 = 2;
+/// A DPI change is resizing the window (its size goes through while moving).
+static DPI_CHANGE: AtomicBool = AtomicBool::new(false);
+/// For the subclass, which has no handle of its own.
+static APP: OnceLock<AppHandle> = OnceLock::new();
+/// The floor, in the app config folder (`{"floor": 420.0}` or `{"floor": null}`).
+const SIZE_FILE: &str = ".mini-size.json";
+/// The subclass's id on the window.
+const SUBCLASS_ID: usize = 0x6d69_6e69;
+
+fn sizes() -> std::sync::MutexGuard<'static, Sizes> {
+    SIZES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// When the close box was last pressed: the timing lines of dev builds count from there.
@@ -189,18 +237,28 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, MINI_LABEL, WebviewUrl::App("mini.html".into()))
         .title(app.package_info().name.clone())
         .inner_size(WIDTH, FIRST_HEIGHT)
-        .resizable(false)
+        // By its edges (the page starts the resize loop from the margin); the least size follows the content
+        .resizable(true)
         .maximizable(false)
         .minimizable(false)
         .decorations(false)
         // Rounded corners: a transparent window, the page draws the card and its shadow (frame.css)
         .transparent(true)
         .shadow(false)
-        .always_on_top(true)
+        .always_on_top(settings::load().mini_on_top)
         .skip_taskbar(true)
         .visible(false)
         .focused(false)
         .build()?;
+    let _ = APP.set(app.clone());
+    let subclassed = window.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(hwnd) = handle(&subclassed) {
+            unsafe {
+                let _ = SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0);
+            }
+        }
+    });
     // The window-state plugin put it where it was last time; the first time, the corner
     if !saved {
         place_in_corner(app, &window);
@@ -295,6 +353,15 @@ fn hide(app: &AppHandle, window: WebviewWindow) {
 pub struct Placement {
     shown: bool,
     anchor: &'static str,
+    /// The height a person dragged the window to above the content, logical px (0: none). The page
+    /// stretches its card to it.
+    floor: f64,
+}
+
+impl Placement {
+    fn hidden() -> Self {
+        Placement { shown: false, anchor: "bottom", floor: 0.0 }
+    }
 }
 
 /// The page needs `height` logical pixels (0: nothing to show). Sizes and places the window and
@@ -302,15 +369,15 @@ pub struct Placement {
 #[tauri::command]
 pub fn mini_layout(app: AppHandle, height: f64) -> Placement {
     let Some(window) = mini_window(&app) else {
-        return Placement { shown: false, anchor: "bottom" };
+        return Placement::hidden();
     };
     if !is_active() || !height.is_finite() || height < 1.0 {
         hide(&app, window);
-        return Placement { shown: false, anchor: "bottom" };
+        return Placement::hidden();
     }
     let scale = window.scale_factor().unwrap_or(1.0);
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-        return Placement { shown: false, anchor: "bottom" };
+        return Placement::hidden();
     };
     let now = Rect { x: pos.x, y: pos.y, w: size.width as i32, h: size.height as i32 };
     let work = window
@@ -322,9 +389,22 @@ pub fn mini_layout(app: AppHandle, height: f64) -> Placement {
             Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }
         })
         .unwrap_or(now);
-    let w = (WIDTH * scale).round() as i32;
-    let h = (height * scale).ceil() as i32;
-    let (target, bottom) = fit(now, w, h, work);
+    let (floor, before) = {
+        let mut s = sizes();
+        if !s.loaded {
+            s.loaded = true;
+            s.floor = load_floor(&app);
+        }
+        s.content = height;
+        s.scale = scale;
+        (s.floor, s.min)
+    };
+    // The width a person chose (never less than WIDTH); the height of the content or the floor
+    let min_w = (WIDTH * scale).round() as i32;
+    let h = (window_height(height, floor) * scale).ceil() as i32;
+    let (target, bottom) = fit(now, now.w.max(min_w), h, work);
+    let min = (min_w.min(target.w), ((height * scale).ceil() as i32).min(target.h));
+    sizes().min = min;
     let _ = app.run_on_main_thread(move || {
         // The mode may have ended while this waited
         if !is_active() {
@@ -333,15 +413,121 @@ pub fn mini_layout(app: AppHandle, height: f64) -> Placement {
         let Some(hwnd) = handle(&window) else {
             return;
         };
+        // A smaller least size first, a larger one after: either way it never holds the window back
+        // (tao applies it to the window's size at once)
+        let least = PhysicalSize::new(min.0 as u32, min.1 as u32);
+        let lower = min.1 < before.1 || min.0 < before.0;
+        if min != before && lower {
+            let _ = window.set_min_size(Some(least));
+        }
         unsafe {
             let _ = SetWindowPos(hwnd, None, target.x, target.y, target.w, target.h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if min != before && !lower {
+            let _ = window.set_min_size(Some(least));
+        }
+        unsafe {
             if !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 trace("shown", false);
             }
         }
     });
-    Placement { shown: true, anchor: if bottom { "bottom" } else { "top" } }
+    Placement { shown: true, anchor: if bottom { "bottom" } else { "top" }, floor: floor.unwrap_or(0.0) }
+}
+
+/// The window's height (logical) for content that needs `content` and a person's `floor`.
+fn window_height(content: f64, floor: Option<f64>) -> f64 {
+    content.max(floor.unwrap_or(0.0))
+}
+
+/// The floor a person leaves by dragging the window to `h` physical px when the least height is
+/// `least`: none at the least height (a pixel of rounding allowed), else `h` in logical px.
+fn floor_for(h: i32, least: i32, scale: f64) -> Option<f64> {
+    if h <= least + 1 || scale <= 0.0 {
+        None
+    } else {
+        Some(h as f64 / scale)
+    }
+}
+
+fn size_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join(SIZE_FILE))
+}
+
+fn load_floor(app: &AppHandle) -> Option<f64> {
+    let text = std::fs::read_to_string(size_file(app)?).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    value.get("floor")?.as_f64().filter(|f| f.is_finite() && *f > 0.0)
+}
+
+/// Saves the floor once a person let go of the edge (off the window's thread).
+fn save_floor(app: &AppHandle, floor: Option<f64>) {
+    let Some(path) = size_file(app) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text = serde_json::json!({ "floor": floor }).to_string();
+        if let Err(error) = std::fs::write(&path, text) {
+            eprintln!("mini widget: size file: {error}");
+        }
+    });
+}
+
+/// A person is dragging an edge and the window is now `h` physical px tall: the floor follows,
+/// and the page stretches its card to it at once (`mini-floor`, 0 for none).
+fn sized_by_person(h: i32) {
+    let floor = {
+        let mut s = sizes();
+        s.floor = floor_for(h, s.min.1, s.scale);
+        s.floor
+    };
+    if let Some(app) = APP.get() {
+        let _ = app.emit_to(MINI_LABEL, "mini-floor", floor.unwrap_or(0.0));
+    }
+}
+
+/// Watches the window's own size-move loop (see the module comment). While the widget is dragged
+/// (moved, not sized) its size stays: no snapping to half the screen, except for a DPI change.
+unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_ENTERSIZEMOVE => SIZE_LOOP.store(LOOP_MOVE, Ordering::SeqCst),
+        WM_SIZING => SIZE_LOOP.store(LOOP_SIZE, Ordering::SeqCst),
+        WM_WINDOWPOSCHANGING if SIZE_LOOP.load(Ordering::SeqCst) == LOOP_MOVE && !DPI_CHANGE.load(Ordering::SeqCst) => {
+            let pos = lparam.0 as *mut WINDOWPOS;
+            if !pos.is_null() {
+                (*pos).flags |= SWP_NOSIZE;
+            }
+        }
+        WM_DPICHANGED => {
+            DPI_CHANGE.store(true, Ordering::SeqCst);
+            let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+            DPI_CHANGE.store(false, Ordering::SeqCst);
+            return result;
+        }
+        WM_SIZE if SIZE_LOOP.load(Ordering::SeqCst) == LOOP_SIZE => {
+            sized_by_person(((lparam.0 as usize >> 16) & 0xffff) as i32);
+        }
+        WM_EXITSIZEMOVE => {
+            if SIZE_LOOP.swap(LOOP_NONE, Ordering::SeqCst) == LOOP_SIZE {
+                if let Some(app) = APP.get() {
+                    save_floor(app, sizes().floor);
+                }
+            }
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 /// The last slot document a page read, to draw at once when the mode starts (the page decides
@@ -398,6 +584,19 @@ mod tests {
         let (r, bottom) = fit(now, 288, 200, WORK);
         assert!(!bottom);
         assert_eq!(r, Rect { x: 100, y: 40, w: 288, h: 200 });
+    }
+
+    #[test]
+    fn a_dragged_height_is_a_floor_until_dragged_back_down() {
+        // Dragged 100 px above 120 px of content at 1.5x
+        assert_eq!(floor_for(330, 180, 1.5), Some(220.0));
+        // More rows than the floor: the content; fewer: back to the floor
+        assert_eq!(window_height(260.0, Some(220.0)), 260.0);
+        assert_eq!(window_height(90.0, Some(220.0)), 220.0);
+        // Dragged back to the least height (a pixel of rounding): gone, the content again
+        assert_eq!(floor_for(180, 180, 1.5), None);
+        assert_eq!(floor_for(181, 180, 1.5), None);
+        assert_eq!(window_height(90.0, None), 90.0);
     }
 
     #[test]

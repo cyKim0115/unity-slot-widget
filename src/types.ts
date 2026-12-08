@@ -323,6 +323,8 @@ export interface WidgetSettings {
   windowOnTop: boolean;
   /** The close box (X): quit the app, hide it to the tray, or leave the small widget of the open editors (src/mini). */
   closeAction: "quit" | "tray" | "widget";
+  /** The small widget stays on top of other windows (its right-click menu, src-tauri/src/mini.rs). */
+  miniOnTop: boolean;
   /** Started by Windows: show the window minimized (refreshes go on). */
   startMinimized: boolean;
   theme: "system" | "light" | "dark";

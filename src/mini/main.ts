@@ -22,19 +22,28 @@
  * - The button at the top right brings the main window back on one press. On the card itself one
  *   press opens nothing: a double press does, with that row's slot selected (none from the title
  *   line). Dragging moves the widget; a press on the button never starts a drag or half a double press.
+ * - The margin around the card is the resize border, as on the main window (src/shell/frame.ts).
+ *   Rust keeps the window at least as tall as the content and remembers a height dragged above it
+ *   as a floor (mini.rs `Sizes`); the card stretches to the floor (`applyFloor`), and the height
+ *   reported here is always the content's own, never the stretched card's.
+ * - A right press opens a native menu (it may reach past this small window): on a slot row, bring
+ *   its Unity window to the front, open its folder, open it in Explorer and its log, like the main
+ *   window's slot menu; elsewhere, keep the widget on top (`miniOnTop`).
  *
  * Browser preview: http://localhost:1431/mini.html?sample=dashboard (backend.ts stands in for Rust;
  * the page draws itself 288 px wide). `?only=<slot>,<slot>` lists only those slots, and
  * `miniPreview.only([...])` in the console changes that, to watch rows come and go.
  */
+import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { receiveAliases } from "../aliases";
 import { call, inTauri, on } from "../backend";
 import { formatDuration, resolveLang, setLang, t } from "../i18n";
 import { elapsedSince, nowFor } from "../model";
-import { getSettings, receiveSettings } from "../settings";
+import { getSettings, patchSettings, receiveSettings } from "../settings";
+import { CURSORS, edgeAt, type ResizeEdge } from "../shell/frame";
 import { initTheme } from "../shell/theme";
-import type { Dashboard, DashboardResult, WidgetSettings } from "../types";
+import type { Dashboard, DashboardResult, OpenTarget, Slot, WidgetSettings } from "../types";
 import { checkSchema, emptyRow, errorRow, miniRow, openSlots, rowKey, rowSignature, usableCache, type Cached } from "./rows";
 
 const STARTING_CAP_MS = 5 * 60_000;
@@ -49,10 +58,13 @@ const PREVIEW_WIDTH = 304;
 interface Placement {
   shown: boolean;
   anchor: "top" | "bottom";
+  /** A height a person dragged the window to above the content, logical px (0: none). */
+  floor?: number;
 }
 
 const card = document.getElementById("mini-card") as HTMLDivElement;
 const list = document.getElementById("mini-list") as HTMLUListElement;
+const head = document.getElementById("mini-head") as HTMLElement;
 const title = document.getElementById("mini-title") as HTMLSpanElement;
 const expand = document.getElementById("mini-expand") as HTMLButtonElement;
 const theme = initTheme();
@@ -68,9 +80,11 @@ let running = false;
 let again = false;
 let timer: number | undefined;
 let signalTimer: number | undefined;
-/** The window is on screen, at this height (logical px). */
+/** The window is on screen, its content this tall (logical px; the window may be taller, `floor`). */
 let shown = false;
 let height = 0;
+/** A height a person dragged the window to above the content (logical px, 0: none). */
+let floor = 0;
 /** Rows on screen by key; a row that is leaving is no longer here. */
 const rows = new Map<string, HTMLElement>();
 const signatures = new WeakMap<HTMLElement, string>();
@@ -292,7 +306,19 @@ function cardMotion(appear: boolean): Animation {
   });
 }
 
-/** Asks for the window at `h` logical px (0 hides it). */
+/** The card and the transparent margin around it (frame.css). */
+const marginPx = () => parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+
+/**
+ * The card stretches to the height a person dragged the window to (0: as tall as its rows). A
+ * min-height: the card still grows past it with its rows, and animates as before.
+ */
+function applyFloor(px: number) {
+  floor = Number.isFinite(px) && px > 0 ? px : 0;
+  card.style.minHeight = floor ? `${Math.max(0, floor - 2 * marginPx())}px` : "";
+}
+
+/** Asks for the window at `h` logical px of content (0 hides it); Rust makes it at least `floor` tall. */
 async function layout(h: number) {
   let place: Placement | null = null;
   try {
@@ -303,6 +329,7 @@ async function layout(h: number) {
   shown = place?.shown ?? h > 0;
   height = shown ? h : 0;
   document.body.dataset.anchor = place?.anchor ?? "bottom";
+  if (shown) applyFloor(place?.floor ?? 0);
   if (!inTauri) {
     // The preview has no window: draw its frame
     document.documentElement.style.width = `${PREVIEW_WIDTH}px`;
@@ -313,12 +340,12 @@ async function layout(h: number) {
 
 async function step() {
   if (!active) return;
-  // The card and the transparent margin around it (frame.css)
-  const margin = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+  const margin = marginPx();
   const before = card.offsetHeight;
   const { entering, leaving } = apply();
   const leavingHeights = leaving.map((el) => el.offsetHeight);
-  const target = card.offsetHeight - leavingHeights.reduce((sum, h) => sum + h, 0);
+  // The rows' own height, not the card's (stretched to a dragged floor)
+  const target = head.offsetHeight + list.offsetHeight - leavingHeights.reduce((sum, h) => sum + h, 0);
   const full = Math.ceil(target + 2 * margin);
 
   // Nothing read yet (no document, no error): the card fades out, then the window hides
@@ -402,11 +429,68 @@ function tick() {
   });
 }
 
-// ---------------------------------------------------------------- press and drag
+// ---------------------------------------------------------------- right-click menu
+
+/** The last menu (a resource in Rust): closed when the next one opens, after its choice has run. */
+let lastMenu: Menu | null = null;
+
+/** Never throws: the widget has no status line, a failed open leaves things as they were. */
+const quiet = (command: string, args: Record<string, unknown>) => () => void call(command, args).catch(() => undefined);
+
+/** A slot row's items, like the main window's slot menu (src/main.ts `slotMenu`). */
+async function slotItems(slot: Slot) {
+  const pid = slot.editor?.pid;
+  const target: OpenTarget = getSettings().openTarget;
+  const items = [
+    await MenuItem.new({
+      text: t("menu.focusUnity"),
+      enabled: !!pid && slot.editor?.state !== "batch",
+      action: quiet("focus_editor", { pid }),
+    }),
+    await PredefinedMenuItem.new({ item: "Separator" }),
+    await MenuItem.new({ text: t("menu.open", { app: t(`open.${target}`) }), action: quiet("open_with", { path: slot.path, target }) }),
+  ];
+  // Open already is Explorer: one item is enough
+  if (target !== "explorer") {
+    items.push(await MenuItem.new({ text: t("menu.openExplorer"), action: quiet("open_with", { path: slot.path, target: "explorer" }) }));
+  }
+  items.push(await MenuItem.new({ text: t("btn.log"), action: quiet("open_log", { path: slot.path }) }));
+  return items;
+}
+
+/** Anywhere else on the widget. */
+async function widgetItems() {
+  const onTop = getSettings().miniOnTop;
+  return [await CheckMenuItem.new({ text: t("menu.onTop"), checked: onTop, action: () => void patchSettings({ miniOnTop: !onTop }) })];
+}
+
+async function showMenu(e: MouseEvent) {
+  e.preventDefault();
+  if (!inTauri) return;
+  const name = (e.target as Element | null)?.closest<HTMLElement>("[data-slot]")?.dataset.slot;
+  const slot = name ? doc?.slots?.find((s) => s.name === name) : undefined;
+  try {
+    const menu = await Menu.new({ items: slot ? await slotItems(slot) : await widgetItems() });
+    void lastMenu?.close().catch(() => undefined);
+    lastMenu = menu;
+    await menu.popup();
+  } catch {
+    // No menu this time
+  }
+}
+
+// ---------------------------------------------------------------- press, drag and resize
+
+/** The edge under a point in the margin around the card (null on the card). */
+function marginEdge(e: MouseEvent): ResizeEdge | null {
+  if (!inTauri || (e.target !== document.body && e.target !== document.documentElement)) return null;
+  return edgeAt(e.clientX, e.clientY, window.innerWidth, window.innerHeight, marginPx());
+}
 
 /**
  * The button opens the main window on one press. On the card a double press without moving opens
- * it (that row's slot selected); one press opens nothing. Moving a few pixels drags the widget instead.
+ * it (that row's slot selected); one press opens nothing. Moving a few pixels drags the widget
+ * instead. A press in the margin resizes the widget by that edge.
  */
 function bindPointer() {
   let press: { x: number; y: number } | null = null;
@@ -424,10 +508,23 @@ function bindPointer() {
       firstHalf = false;
       return;
     }
+    const edge = e.button === 0 ? marginEdge(e) : null;
+    if (edge) {
+      // The native resize loop; Rust keeps the least size and the floor
+      e.preventDefault();
+      press = null;
+      firstHalf = false;
+      void getCurrentWindow().startResizeDragging(edge);
+      return;
+    }
     press = e.button === 0 ? { x: e.screenX, y: e.screenY } : null;
   });
   document.addEventListener("mousemove", (e) => {
-    if (!press) return;
+    if (!press) {
+      const edge = e.buttons ? null : marginEdge(e);
+      document.body.style.cursor = edge ? CURSORS[edge] : "";
+      return;
+    }
     if (!(e.buttons & 1)) {
       press = null;
       return;
@@ -440,7 +537,7 @@ function bindPointer() {
   document.addEventListener("mouseup", (e) => {
     if (e.button !== 0 || !press) return;
     press = null;
-    // The margin around the card (its shadow) only drags
+    // The margin around the card (its shadow) opens nothing
     if (!card.contains(e.target as Node)) {
       firstHalf = false;
       return;
@@ -454,7 +551,7 @@ function bindPointer() {
     const slot = (e.target as Element).closest<HTMLElement>("[data-slot]")?.dataset.slot ?? null;
     void call("mini_open_main", { slot });
   });
-  document.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.addEventListener("contextmenu", (e) => void showMenu(e));
 }
 
 // ---------------------------------------------------------------- boot
@@ -474,6 +571,10 @@ async function boot() {
   await on<boolean>("mini-mode", (on) => (on ? void start() : stop()));
   await on("slot-signal", onSignal);
   await on<Cached>("mini-dashboard", onDashboard);
+  // A person is dragging an edge: the card follows the window at once
+  await on<number>("mini-floor", (px) => {
+    if (shown) applyFloor(px);
+  });
   // widget.json changed: language, theme, nicknames, intervals, a sample file; read the slots again too
   await on("settings-file-changed", () => void reloadSettings().then(() => refresh()));
   window.setInterval(tick, 1000);

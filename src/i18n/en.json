@@ -246,6 +246,8 @@
   "settings.closeQuit": "Quit the app",
   "settings.closeTray": "Hide to the tray",
   "settings.closeWidget": "Small widget",
+  "settings.miniOnTop": "Keep the small widget on top",
+  "settings.miniOnTop.hint": "The small widget stays above other windows. Right-clicking an empty spot of the widget changes it too.",
   "settings.windowOnTop": "Keep the window on top",
   "settings.windowOnTop.hint": "Same as the pin button in the title bar.",
   "settings.autostart": "Start with Windows",

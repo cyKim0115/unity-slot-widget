@@ -12,7 +12,7 @@ export type ResizeEdge = "North" | "South" | "East" | "West" | "NorthEast" | "No
 /** Within this many px of a corner along an edge, the margin resizes both ways. */
 const CORNER_PX = 16;
 
-const CURSORS: Record<ResizeEdge, string> = {
+export const CURSORS: Record<ResizeEdge, string> = {
   North: "ns-resize",
   South: "ns-resize",
   East: "ew-resize",

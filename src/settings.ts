@@ -91,6 +91,7 @@ export const SETTINGS = {
       { value: "widget", label: "settings.closeWidget" },
     ],
   },
+  miniOnTop: { kind: "toggle", section: "general", label: "settings.miniOnTop", hint: "settings.miniOnTop.hint", default: true },
   windowOnTop: { kind: "toggle", section: "general", label: "settings.windowOnTop", hint: "settings.windowOnTop.hint", default: false },
   startMinimized: {
     kind: "toggle",
