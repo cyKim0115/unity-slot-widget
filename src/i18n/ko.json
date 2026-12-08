@@ -242,7 +242,7 @@
   "lang.ko": "한국어",
   "lang.en": "English",
   "settings.closeAction": "닫기(X) 단추",
-  "settings.closeAction.hint": "트레이로 숨기면 조회도 멈춰요. 작은 위젯은 열린 에디터만 보여 주고, 열린 에디터가 없으면 사라져요. 트레이 아이콘이나 위젯을 누르면 창이 다시 보여요.",
+  "settings.closeAction.hint": "트레이로 숨기면 조회도 멈춰요. 작은 위젯은 열린 에디터만 보여 주고, 열린 에디터가 없으면 「열린 슬롯이 없어요」 한 줄만 남아요. 트레이 아이콘을 누르거나 위젯을 두 번 누르면 창이 다시 보여요.",
   "settings.closeQuit": "앱 종료",
   "settings.closeTray": "트레이로 숨기기",
   "settings.closeWidget": "작은 위젯으로",

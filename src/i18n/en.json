@@ -242,7 +242,7 @@
   "lang.ko": "한국어",
   "lang.en": "English",
   "settings.closeAction": "Close button (X)",
-  "settings.closeAction.hint": "While hidden in the tray the app stops refreshing. The small widget shows only the open editors and goes away when none is open. Click the tray icon or the widget to bring the window back.",
+  "settings.closeAction.hint": "While hidden in the tray the app stops refreshing. The small widget shows only the open editors, and one line saying so when none is open. Click the tray icon or double-click the widget to bring the window back.",
   "settings.closeQuit": "Quit the app",
   "settings.closeTray": "Hide to the tray",
   "settings.closeWidget": "Small widget",
